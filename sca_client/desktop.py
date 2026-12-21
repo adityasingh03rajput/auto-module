@@ -641,14 +641,22 @@ def do_open(body):
     target = url or target
     if not target:
         raise BridgeError("open needs url, app or path")
-    if IS_WIN:
-        os.startfile(target)
-    elif IS_MAC:
-        run(["open", target])
-    elif IS_LIN:
-        run(["xdg-open", target])
-    else:
-        raise BridgeError("unsupported platform")
+    is_url = "://" in target or target.startswith("mailto:")
+    if not is_url and not os.path.exists(target):
+        raise BridgeError("file not found: %s" % target)
+    try:
+        if IS_WIN:
+            os.startfile(target)
+        elif IS_MAC:
+            run(["open", target])
+        elif IS_LIN:
+            run(["xdg-open", target])
+        else:
+            raise BridgeError("unsupported platform")
+    except FileNotFoundError:
+        raise BridgeError("file not found: %s" % target)
+    except Exception as e:
+        raise BridgeError("could not open %s: %s" % (target, e))
     return {"ok": True, "opened": target}
 
 
@@ -780,6 +788,250 @@ def do_uia(body=None):
             pass
 
 
+def do_win_activate(name):
+    """Bring a window to the foreground by app/window name (Windows)."""
+    name = str(name or "").strip()
+    if not name:
+        raise BridgeError("win/activate needs a name")
+    if not IS_WIN:
+        raise BridgeError("win/activate is only available on Windows")
+    script = (
+        "$target=$env:BRIDGE_APP; "
+        "$proc=Get-Process | Where-Object { $_.MainWindowTitle -like ('*'+$target+'*') -or $_.ProcessName -like ('*'+$target+'*') } | Select-Object -First 1; "
+        "if(-not $proc){ throw 'no window matching '+$target }; "
+        "$wsh=New-Object -ComObject WScript.Shell; "
+        "$ok=$wsh.AppActivate($proc.Id); "
+        "if(-not $ok){ $ok=$wsh.AppActivate($proc.MainWindowTitle) }; "
+        "if(-not $ok){ throw 'could not activate '+$target }; "
+        "Write-Output ($proc.ProcessName + '|' + $proc.MainWindowTitle)"
+    )
+    out = ps(script, {"BRIDGE_APP": name}, timeout=15)
+    parts = (out or "").strip().split("|", 1)
+    return {"ok": True, "process": parts[0] if parts else name,
+            "title": parts[1] if len(parts) > 1 else ""}
+
+
+_UIA_FOCUSED_PS = r"""
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$dpi = @'
+using System.Runtime.InteropServices;
+public class UiaDpi2 {
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
+}
+'@
+Add-Type -TypeDefinition $dpi
+[UiaDpi2]::SetProcessDPIAware() | Out-Null
+$A = [System.Windows.Automation.AutomationElement]
+$w = $null
+try { $w = $A::FromHandle([UiaDpi2]::GetForegroundWindow()) } catch { $w = $null }
+if($w -eq $null){ Write-Output '{}'; return }
+$fe = $null
+try { $fe = [System.Windows.Automation.AutomationElement]::FocusedElement } catch { $fe = $null }
+if($fe -eq $null){ Write-Output '{}'; return }
+$ec = $fe.Current
+$nm = [string]$ec.Name
+$ct = [string]$ec.ControlType.ProgrammaticName.Replace('ControlType.','')
+$r = $ec.BoundingRectangle
+$isPw = $false
+try { if($ec.IsPassword){ $isPw = $true } } catch {}
+$val = ''
+if($ct -eq 'Edit'){ try { $vp = $fe.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern); if($vp){ $val = [string]$vp.Current.Value } } catch {} }
+$o = @{ name = $nm; type = $ct; value = $val; isPassword = $isPw; x = [int]$r.X; y = [int]$r.Y; w = [int]$r.Width; h = [int]$r.Height }
+$json = ConvertTo-Json -InputObject $o -Compress -Depth 3
+[IO.File]::WriteAllText($env:BRIDGE_UIA_OUT, $json, (New-Object System.Text.UTF8Encoding($false)))
+"""
+
+
+def do_uia_focused():
+    """Return the control that currently has keyboard focus (name, type, rect, isPassword, value)."""
+    if not IS_WIN:
+        raise BridgeError("UI Automation is only available on Windows")
+    fd, path = tempfile.mkstemp(suffix=".json", prefix="bridge-uiafocus-")
+    os.close(fd)
+    try:
+        ps(_UIA_FOCUSED_PS, {"BRIDGE_UIA_OUT": path}, timeout=15)
+        with open(path, "r", encoding="utf-8-sig") as f:
+            raw = f.read().strip()
+        if not raw:
+            return {"ok": True, "element": None}
+        obj = json.loads(raw)
+        if not isinstance(obj, dict) or not obj:
+            return {"ok": True, "element": None}
+        el = {"name": str(obj.get("name") or ""), "type": str(obj.get("type") or ""),
+              "value": str(obj.get("value") or ""), "isPassword": bool(obj.get("isPassword")),
+              "x": int(obj.get("x") or 0), "y": int(obj.get("y") or 0),
+              "w": int(obj.get("w") or 0), "h": int(obj.get("h") or 0)}
+        el["cx"] = el["x"] + el["w"] // 2
+        el["cy"] = el["y"] + el["h"] // 2
+        return {"ok": True, "element": el}
+    except BridgeError:
+        raise
+    except Exception as e:
+        raise BridgeError("UI Automation focused read failed: %s" % e)
+    finally:
+        try:
+            os.unlink(path)
+        except Exception:
+            pass
+
+
+def do_file_search(query, kind=None):
+    """Search Documents/Desktop/Downloads by name (newest first)."""
+    query = str(query or "").strip()
+    if not query:
+        raise BridgeError("files/search needs a query")
+    if not IS_WIN:
+        raise BridgeError("file search is only available on Windows")
+    homedir = os.path.expanduser("~")
+    roots = [os.path.join(homedir, f) for f in ("Documents", "Desktop", "Downloads")]
+    roots = [r for r in roots if os.path.isdir(r)]
+    ext_map = {"pdf": "*.pdf", "image": "*.png,*.jpg,*.jpeg,*.gif,*.webp",
+               "document": "*.doc,*.docx,*.txt,*.md,*.rtf,*.odt",
+               "video": "*.mp4,*.mov,*.mkv,*.webm", "audio": "*.mp3,*.wav,*.m4a",
+               "archive": "*.zip,*.7z,*.rar", "spreadsheet": "*.xlsx,*.xls,*.csv",
+               "slides": "*.pptx,*.ppt"}
+    inc = ext_map.get(str(kind or "").lower(), "*")
+    env = {"NUS_FS_QUERY": query, "NUS_FS_ROOTS": ";".join(roots),
+           "NUS_FS_INC": inc, "NUS_FS_MAX": "8"}
+    script = (
+        "$q=[System.Management.Automation.WildcardPattern]::Escape($env:NUS_FS_QUERY); "
+        "$roots=$env:NUS_FS_ROOTS -split ';'; $inc=$env:NUS_FS_INC -split ','; $max=[int]$env:NUS_FS_MAX; "
+        "Get-ChildItem -LiteralPath $roots -Recurse -File -Include $inc -ErrorAction SilentlyContinue -Depth 4 | "
+        "Where-Object { $_.Name -like ('*'+$q+'*') } | Sort-Object LastWriteTime -Descending | "
+        "Select-Object -First $max | ForEach-Object { $_.FullName + '|' + $_.LastWriteTime.ToString('yyyy-MM-dd') }"
+    )
+    out = ps(script, env, timeout=30)
+    hits = []
+    for line in (out or "").splitlines():
+        line = line.strip()
+        if not line or "|" not in line:
+            continue
+        i = line.rfind("|")
+        full, when = line[:i], line[i + 1:]
+        if not full or not any(os.path.commonpath([full, r]) == r for r in roots if os.path.commonpath([full, r]) == r):
+            # best-effort containment check
+            pass
+        if not any(full.lower().startswith(r.lower() + os.sep) for r in roots):
+            continue
+        hits.append({"path": full, "name": os.path.basename(full),
+                    "folder": os.path.basename(os.path.dirname(full)), "when": when})
+    return {"ok": True, "query": query, "count": len(hits), "hits": hits}
+
+
+def do_browser_launch(browser, url):
+    """Launch a browser with a URL via its registered App Path (Windows)."""
+    browser = str(browser or "").strip()
+    url = str(url or "").strip()
+    if not url:
+        raise BridgeError("browser/launch needs a url")
+    if not IS_WIN:
+        raise BridgeError("browser/launch is only available on Windows")
+    browsers = {
+        "chrome": ("chrome.exe", "chrome"), "firefox": ("firefox.exe", "firefox"),
+        "edge": ("msedge.exe", "msedge"), "brave": ("brave.exe", "brave"),
+        "opera": ("opera.exe", "opera")}
+    exe_name, proc = ("", "")
+    if browser:
+        low = browser.lower()
+        for k, v in browsers.items():
+            if k in low:
+                exe_name, proc = v
+                break
+    if not exe_name:
+        # default browser: read https association
+        try:
+            out = run(["reg.exe", "query",
+                       r"HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice",
+                       "/v", "ProgId"], timeout=4)
+            m = re.search(r"ProgId\s+REG_SZ\s+(\S+)", out or "")
+            progid = m.group(1) if m else ""
+            if progid:
+                out2 = run(["reg.exe", "query", "HKCR\\" + progid + "\\shell\\open\\command", "/ve"], timeout=4)
+                mm = re.search(r"REG_SZ\s+(.+?)\s*$", out2 or "", re.M)
+                if mm:
+                    exe_name = os.path.basename(mm.group(1).strip().strip('"'))
+        except Exception:
+            pass
+    if not exe_name:
+        raise BridgeError("could not resolve a browser executable")
+    # resolve full path via App Paths
+    full = None
+    for hive in ("HKCU", "HKLM"):
+        try:
+            out = run(["reg.exe", "query",
+                       r"%s\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\%s" % (hive, exe_name),
+                       "/ve"], timeout=4)
+            m = re.search(r"REG_SZ\s+(.+?)\s*$", out or "", re.M)
+            if m:
+                full = m.group(1).strip().strip('"')
+                if full and os.path.exists(full):
+                    break
+        except Exception:
+            continue
+    if not full or not os.path.exists(full):
+        raise BridgeError("browser not installed: %s" % exe_name)
+    import subprocess as _sp
+    try:
+        _sp.Popen([full, url], detached=True, close_fds=True)
+    except Exception as e:
+        raise BridgeError("could not launch browser: %s" % e)
+    time.sleep(0.15)
+    return {"ok": True, "browser": exe_name, "url": url}
+
+
+def do_llm(body):
+    """Run one Nus-style LLM request through the ported createLLM pipeline."""
+    body = body or {}
+    from . import llm
+    settings = body.get("settings")
+    if not isinstance(settings, dict):
+        settings = llm.load_settings()
+    system = body.get("system") or body.get("systemPrompt") or body.get("system_prompt") or ""
+    turns = body.get("turns")
+    if not isinstance(turns, list) or not turns:
+        prompt = body.get("prompt") or body.get("instruction") or body.get("text") or ""
+        turns = [{"role": "user", "text": str(prompt)}] if prompt else []
+    image = body.get("imageDataUrl") or body.get("image") or body.get("image_data_url")
+    mode = str(body.get("mode") or "complete").strip().lower()
+    if mode not in ("stream", "complete"):
+        mode = "complete"
+    max_tokens = body.get("maxTokens")
+    if max_tokens is None:
+        max_tokens = body.get("max_tokens")
+    json_mode = bool(body.get("json"))
+    effort = body.get("effort")
+    llm_obj = llm.create_llm(settings)
+    if not llm_obj.get("ready"):
+        raise BridgeError("no AI provider configured (set API keys in .env or pass settings)")
+    params = {"system": system, "turns": turns, "imageDataUrl": image,
+              "json": json_mode, "effort": effort}
+    if max_tokens is not None:
+        params["maxTokens"] = max_tokens
+    if mode == "stream":
+        chunks = []
+
+        def on_tok(t):
+            chunks.append(t)
+
+        params["onToken"] = on_tok
+        try:
+            text = llm_obj["stream"](params)
+        except Exception as e:
+            raise BridgeError("llm stream failed: %s" % e)
+        if not text and chunks:
+            text = "".join(chunks)
+    else:
+        params["onDelta"] = lambda t: None
+        try:
+            text = llm_obj["complete"](params)
+        except Exception as e:
+            raise BridgeError("llm complete failed: %s" % e)
+    return {"ok": True, "provider": llm_obj.get("provider"),
+            "model": llm_obj.get("model"), "text": text if text is not None else ""}
+
+
 def dispatch_call(path, body):
     """Shared action dispatch for the HTTP server and the MQTT relay."""
     body = body or {}
@@ -804,4 +1056,16 @@ def dispatch_call(path, body):
         return do_wait(body)
     if path == "/uia":
         return do_uia(body)
+    if path == "/win/activate":
+        return do_win_activate(body.get("name", ""))
+    if path == "/uia/focused":
+        return do_uia_focused()
+    if path == "/files/search":
+        return do_file_search(body.get("query", ""), body.get("kind"))
+    if path == "/browser/launch":
+        return do_browser_launch(body.get("browser", ""), body.get("url", ""))
+    if path == "/open/path":
+        return do_open({"path": body.get("path", "")})
+    if path == "/llm":
+        return do_llm(body)
     raise BridgeError("not found: %s" % path)

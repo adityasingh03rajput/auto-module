@@ -2322,7 +2322,7 @@ self.onjobresult = ({tag, ok, value, error, retryable}) => {
       if(name==="bridge_status") return bridgeTest();
       if(name==="bridge_screenshot") return bridgeScreenshot().then(function(r){ actionSay("Got it — I can see your whole desktop now."); return r; },function(e){ return bridgeFail("desktop screenshot",e,"I couldn't take a desktop screenshot — is the bridge connected?"); });
       if(name==="bridge_uia"){
-        return bridgeCall("/uia",{},20000).then(function(r){ actionSay("I read the screen controls."); return {ok:true,detail:"screen controls: "+String(r.text||"").slice(0,1500)}; },function(e){ return bridgeFail("uia",e,"Could not read the screen controls — is the bridge connected?"); });
+        return bridgeCall("/uia",{},20000).then(function(r){ if(r&&r.window) lastBridgeWindow=r.window; actionSay("I read the screen controls."); return {ok:true,detail:"screen controls: "+String(r.text||"").slice(0,1500)}; },function(e){ return bridgeFail("uia",e,"Could not read the screen controls — is the bridge connected?"); });
       }
       if(name==="bridge_click_px"){
         var ps2=String(arg).split(",").map(function(s){ return parseFloat(s); });
@@ -2335,11 +2335,37 @@ self.onjobresult = ({tag, ok, value, error, retryable}) => {
         var bpath=name==="bridge_click"?"/click":"/move", bverb=name==="bridge_click"?"clicked at ":"moved to ";
         return bridgeCall(bpath,bc,8000).then(function(){ var dd=bverb+bc.x+","+bc.y+(bc.relative?" (relative 0-1000)":" (pixels)")+" on your desktop"; actionSay("Done — "+dd+"."); return {ok:true,detail:dd}; },function(e){ return bridgeFail(name,e,"That desktop action failed — is the bridge connected?"); });
       }
-      if(name==="bridge_type") return bridgeCall("/type",{text:arg},12000).then(function(){ actionSay("Done — typed that on your desktop."); return {ok:true,detail:"typed '"+arg.slice(0,40)+"' on your desktop"}; },function(e){ return bridgeFail("desktop type",e,"Typing on your desktop failed — is the bridge connected?"); });
-      if(name==="bridge_key"){ var bk=arg.trim()||"Enter"; return bridgeCall("/key",{key:bk},8000).then(function(){ actionSay("Done — pressed "+bk+" on your desktop."); return {ok:true,detail:"pressed "+bk+" on your desktop"}; },function(e){ return bridgeFail("desktop key",e,"That key press failed — is the bridge connected?"); }); }
+      if(name==="bridge_type"){
+        var tp=lastBridgeWindow?bridgeCall("/win/activate",{name:lastBridgeWindow},3000).then(function(){return bridgeCall("/type",{text:arg},12000);},function(){return bridgeCall("/type",{text:arg},12000);}):bridgeCall("/type",{text:arg},12000);
+        return tp.then(function(){ actionSay("Done — typed that on your desktop."); return {ok:true,detail:"typed '"+arg.slice(0,40)+"' on your desktop"}; },function(e){ return bridgeFail("desktop type",e,"Typing on your desktop failed — is the bridge connected?"); });
+      }
+      if(name==="bridge_key"){ var bk=arg.trim()||"Enter"; var kp=lastBridgeWindow?bridgeCall("/win/activate",{name:lastBridgeWindow},3000).then(function(){return bridgeCall("/key",{key:bk},8000);},function(){return bridgeCall("/key",{key:bk},8000);}):bridgeCall("/key",{key:bk},8000); return kp.then(function(){ actionSay("Done — pressed "+bk+" on your desktop."); return {ok:true,detail:"pressed "+bk+" on your desktop"}; },function(e){ return bridgeFail("desktop key",e,"That key press failed — is the bridge connected?"); }); }
       if(name==="bridge_scroll"){
         var sp=String(arg||"down,600").split(","), bdir=(sp[0]||"down").trim().toLowerCase(), bamt=parseFloat(sp[1])||600;
         return bridgeCall("/scroll",{direction:bdir,amount:bamt},8000).then(function(){ var sd="scrolled "+bdir+" on your desktop"; actionSay("Done — "+sd+"."); return {ok:true,detail:sd}; },function(e){ return bridgeFail("desktop scroll",e,"Scrolling your desktop failed — is the bridge connected?"); });
+      }
+      if(name==="bridge_win_activate"){
+        var wname=String(arg||"").trim();
+        if(!wname) return {ok:false,detail:"bridge_win_activate needs an app/window name"};
+        return bridgeCall("/win/activate",{name:wname},8000).then(function(r){ lastBridgeWindow=wname; var wd="brought '"+wname+"' to the front"; actionSay("Done — "+wd+"."); return {ok:true,detail:wd+(r&&r.title?" ("+r.title+")":"")}; },function(e){ return bridgeFail("desktop win_activate",e,"Could not bring that window to the front — is the bridge connected?"); });
+      }
+      if(name==="bridge_uia_focused"){
+        return bridgeCall("/uia/focused",{},8000).then(function(r){ var fe=r&&r.element; var fd=fe?("focused: "+(fe.type||"")+" '"+(fe.name||"")+"'"+(fe.isPassword?" (password field)":"")+(fe.value?" value='"+String(fe.value).slice(0,60)+"'":"\")):"no focused element"; actionSay("Done — "+fd+"."); return {ok:true,detail:fd}; },function(e){ return bridgeFail("desktop uia_focused",e,"Could not read the focused control — is the bridge connected?"); });
+      }
+      if(name==="bridge_file_search"){
+        var fp=String(arg||"").split("|"); var fq=fp[0].trim(), fk=(fp[1]||"").trim();
+        if(!fq) return {ok:false,detail:"bridge_file_search needs a query"};
+        return bridgeCall("/files/search",{query:fq,kind:fk},20000).then(function(r){ var hits=(r&&r.hits)||[]; var fd=hits.length?("found "+hits.length+": "+hits.map(function(h,i){return (i+1)+". "+h.name+" ("+h.folder+", "+h.when+")";}).join("; ")):("no files match '"+fq+"'"); actionSay("Done — "+fd+"."); return {ok:true,detail:fd}; },function(e){ return bridgeFail("desktop file_search",e,"File search failed — is the bridge connected?"); });
+      }
+      if(name==="bridge_browser_launch"){
+        var bp=String(arg||"").split("|"); var bname=(bp[0]||"").trim(), burl=(bp.slice(1).join("|")||"").trim();
+        if(!burl) return {ok:false,detail:"bridge_browser_launch needs browser|url"};
+        return bridgeCall("/browser/launch",{browser:bname,url:burl},12000).then(function(r){ var bd="opened "+burl+" in "+(r&&r.browser?r.browser:"the browser"); actionSay("Done — "+bd+"."); return {ok:true,detail:bd}; },function(e){ return bridgeFail("desktop browser_launch",e,"Could not launch the browser — is the bridge connected?"); });
+      }
+      if(name==="bridge_open_path"){
+        var op=String(arg||"").trim();
+        if(!op) return {ok:false,detail:"bridge_open_path needs a path"};
+        return bridgeCall("/open",{path:op},8000).then(function(){ var od="opened "+op+" on your desktop"; actionSay("Done — "+od+"."); return {ok:true,detail:od}; },function(e){ return bridgeFail("desktop open",e,"Opening that file failed — is the bridge connected?"); });
       }
       if(name==="capture_frame"){
         if(stream&&frameMode==="fresh") captureFreshFrame(false).then(function(){ actionSay("Captured a fresh frame."); },function(){ actionSay("I couldn't capture a frame just now."); });
@@ -2362,7 +2388,7 @@ self.onjobresult = ({tag, ok, value, error, retryable}) => {
      steps so the page settles; results are kept for the verify follow-up. */
   async function executeAgentActions(list,aopts){
     var results=[], acts=(list||[]).slice(0,4);
-    var clientAllow=["bridge_screenshot","bridge_uia","bridge_click","bridge_click_px","bridge_move","bridge_type","bridge_key","bridge_scroll","bridge_status","bridge_open","bridge_wait","send_ui"];
+    var clientAllow=["bridge_screenshot","bridge_uia","bridge_uia_focused","bridge_click","bridge_click_px","bridge_move","bridge_type","bridge_key","bridge_scroll","bridge_status","bridge_open","bridge_open_path","bridge_win_activate","bridge_file_search","bridge_browser_launch","bridge_wait","send_ui"];
     for(var i=0;i<acts.length;i++){
       var r=null;
       if(aopts&&aopts.fromClient&&clientAllow.indexOf(acts[i].name)<0) r={ok:false,detail:"skipped in client session (desktop actions only)"};
@@ -2378,7 +2404,7 @@ self.onjobresult = ({tag, ok, value, error, retryable}) => {
      A token-authenticated server on 127.0.0.1 that lets this page power real
      desktop control — screenshot / mouse / keyboard — from here. The bridge
      itself is stdlib-only Python; this side just speaks JSON to it. */
-  var bridgeInfo=null;
+  var bridgeInfo=null; var lastBridgeWindow="";
   /* Console relay: when this page is embedded by the bridge's own /console
      page (http://127.0.0.1:PORT/console), direct fetch to loopback is often
      blocked by Chrome Local Network Access even with PNA headers. The
@@ -4018,7 +4044,7 @@ self.onjobresult = ({tag, ok, value, error, retryable}) => {
   /* ---------- per-session action execution (client-allowed only) ---------- */
   async function sessExecuteAction(sess,name,arg){
     arg=String(arg||"").trim();
-    var clientAllow=["bridge_screenshot","bridge_uia","bridge_click","bridge_click_px","bridge_move","bridge_type","bridge_key","bridge_scroll","bridge_status","bridge_open","bridge_wait","send_ui"];
+    var clientAllow=["bridge_screenshot","bridge_uia","bridge_uia_focused","bridge_click","bridge_click_px","bridge_move","bridge_type","bridge_key","bridge_scroll","bridge_status","bridge_open","bridge_open_path","bridge_win_activate","bridge_file_search","bridge_browser_launch","bridge_wait","send_ui"];
     if(clientAllow.indexOf(name)<0) return {ok:false,detail:"skipped — not a client desktop/UI action ('"+name+"')"};
     try{
       if(name==="bridge_status"){
@@ -4129,7 +4155,7 @@ self.onjobresult = ({tag, ok, value, error, retryable}) => {
     if(sess.persona==="chloe") rules+="\nSPEECH DELIVERY: she talks to ONE person — close, warm, never announcer-like. Short spoken thoughts (1-2 sentences), first/second person. Write ONLY the words Chloe says, as plain text — no roleplay narration, no *actions* in asterisks, no stage directions, no internal thoughts, no quotes around the whole reply. For bursts use <pause>. Numbers/codes are converted automatically — write them normally. Neutral, globally legible vocabulary; no regional slang or dropped consonants.";
     rules+="\nPLAIN REPLY STYLE (STRICT): never write roleplay narration, asterisk actions, stage directions, or internal thoughts. Reply with plain spoken text only — do not wrap the whole reply in quotation marks.";
     rules+="\nCLIENT SESSION: this request came from the user's licensed PC client (not this host page). Reply normally for the chat. For doing things on their PC use ONLY bridge_* desktop tokens and send_ui tokens — page tokens are disabled in a client session. If they shared a screen frame it is attached. Never claim a desktop action worked before its result comes back.";
-    rules+="\nAGENTIC ACTIONS: you can DO tasks on the client's real PC through the desktop bridge — screenshot, click, type, keys, scroll — when the user asks or it's clearly the helpful next step. Finish your reply with action tokens on their own lines (up to FOUR, in order) from: [[action:bridge_screenshot]] [[action:bridge_uia]] (text list of visible controls + pixel centres; faster than a screenshot on normal apps) [[action:bridge_click:500,250]] (x,y relative 0-1000 from the screenshot you see, or absolute pixels) [[action:bridge_click_px:960,540]] (x,y in screen pixels, e.g. a centre from bridge_uia) [[action:bridge_move:500,250]] [[action:bridge_type:text to type]] [[action:bridge_key:Enter]] [[action:bridge_scroll:down,600]] [[action:bridge_status]] [[action:send_ui:confirm|Question?|Yes|No]] [[action:send_ui:choices|Question?|A|B]] [[action:send_ui:form|Title|Field 1|Field 2]] [[action:send_ui:text|Title|Message text]] [[action:bridge_open:https://example.com]] (URL or app name e.g. chrome) [[action:bridge_wait:1500]] (milliseconds to pause). Take a bridge_screenshot first, then click using coordinates from what you see; if a bridge action fails, tell the user to start their client bridge. Tokens are hidden, executed in order, and results come back before your next turn. For multi-step tasks you get several turns: each turn briefly state progress, emit the NEXT batch (up to six actions), and only finish with [[done]] after a fresh screenshot confirms the goal.";
+    rules+="\nAGENTIC ACTIONS: you can DO tasks on the client's real PC through the desktop bridge — screenshot, click, type, keys, scroll — when the user asks or it's clearly the helpful next step. Finish your reply with action tokens on their own lines (up to FOUR, in order) from: [[action:bridge_screenshot]] [[action:bridge_uia]] (text list of visible controls + pixel centres; faster than a screenshot on normal apps) [[action:bridge_click:500,250]] (x,y relative 0-1000 from the screenshot you see, or absolute pixels) [[action:bridge_click_px:960,540]] (x,y in screen pixels, e.g. a centre from bridge_uia) [[action:bridge_move:500,250]] [[action:bridge_type:text to type]] [[action:bridge_key:Enter]] [[action:bridge_scroll:down,600]] [[action:bridge_status]] [[action:send_ui:confirm|Question?|Yes|No]] [[action:send_ui:choices|Question?|A|B]] [[action:send_ui:form|Title|Field 1|Field 2]] [[action:send_ui:text|Title|Message text]] [[action:bridge_open:https://example.com]] (URL or app name e.g. chrome) [[action:bridge_open_path:C:\\path\\to\\file]] [[action:bridge_win_activate:Notepad]] [[action:bridge_uia_focused]] [[action:bridge_file_search:report.pdf|pdf]] [[action:bridge_browser_launch:chrome|https://example.com]] [[action:bridge_wait:1500]] (milliseconds to pause). Take a bridge_screenshot first, then click using coordinates from what you see; if a bridge action fails, tell the user to start their client bridge. Tokens are hidden, executed in order, and results come back before your next turn. For multi-step tasks you get several turns: each turn briefly state progress, emit the NEXT batch (up to six actions), and only finish with [[done]] after a fresh screenshot confirms the goal.";
     var head=p.sys+rules+convo+
       "\n\nTASK: "+(hasScreen
         ? "Answer the user's latest request about the attached screenshot"+(focused?", answering ONLY that request":"")+". Latest user request: \""+userText+"\""
@@ -4197,8 +4223,9 @@ self.onjobresult = ({tag, ok, value, error, retryable}) => {
       "\n2) Each round emit up to SIX action tokens for the NEXT steps only, with at most one short sentence of text before them (speed matters). Be terse while executing the task: at most ~40 words of text per round and no narration or roleplay descriptions until the final summary — fast, plain progress notes only. Use coordinates from the latest screenshot (relative 0-1000). Prefer bridge_open for URLs/apps, bridge_wait after launches or typing, bridge_key for shortcuts (e.g. ctrl+t)."+
       "\n3) After your actions run you get a FRESH screenshot next round - verify the result before continuing; if wrong, adjust (different coordinates, scroll, wait longer) instead of repeating blindly."+
       "\n4) When the screenshot proves the task is complete, reply with a short summary and [[done]] on its own line. Never claim success before seeing it."+
+      "\n4b) SENSITIVE: never type into a password field — call [[action:bridge_uia_focused]] first and if isPassword is true, ask the user to type it themselves."+
       "\n5) SPEED: for normal app windows and dialogs, call [[action:bridge_uia]] first to get a text list of visible controls with pixel centres. If the list fits the task, click with [[action:bridge_click_px:x,y]] using the pixel centre (not 0-1000) and skip extra screenshots. Use screenshots when layout, images or unknown controls matter."+
-      "\nActions: [[action:bridge_screenshot]] [[action:bridge_uia]] [[action:bridge_open:URL-or-app]] [[action:bridge_click:x,y]] [[action:bridge_click_px:x,y]] [[action:bridge_move:x,y]] [[action:bridge_type:text]] [[action:bridge_key:ctrl+t]] [[action:bridge_scroll:down,600]] [[action:bridge_wait:ms]] [[action:bridge_status]] [[action:send_ui:confirm|Question?|Yes|No]]";
+      "\nActions: [[action:bridge_screenshot]] [[action:bridge_uia]] [[action:bridge_open:URL-or-app]] [[action:bridge_open_path:path]] [[action:bridge_win_activate:app]] [[action:bridge_uia_focused]] [[action:bridge_file_search:query|kind]] [[action:bridge_browser_launch:browser|url]] [[action:bridge_click:x,y]] [[action:bridge_click_px:x,y]] [[action:bridge_move:x,y]] [[action:bridge_type:text]] [[action:bridge_key:ctrl+t]] [[action:bridge_scroll:down,600]] [[action:bridge_wait:ms]] [[action:bridge_status]] [[action:send_ui:confirm|Question?|Yes|No]]";
     head+=hasShot?"\nThe latest desktop screenshot is attached below.":"\nNo screenshot available right now - start with bridge_screenshot or bridge_status.";
     return head;
   }

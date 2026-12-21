@@ -29,6 +29,7 @@ def main():
     ap.add_argument("--cloud", action="store_true", help="enable the cloud session listener (init key from --cloud-key, SCREENAGENT_CLOUD_KEY env, or cloud-key.txt)")
     ap.add_argument("--cloud-key", default=None, help="cloud init key (prefer env var or cloud-key.txt; CLI args can leak)")
     ap.add_argument("--only-code", action="store_true", help="print ONLY the single setup code line (SAB1|CODE|TOKEN|KEY); needs --cloud --mqtt")
+    ap.add_argument("--no-window", action="store_true", help="do not open a native window; just run the server (browser mode)")
     args = ap.parse_args()
 
     state.QUIET_SETUP = bool(args.only_code)
@@ -76,10 +77,8 @@ def main():
     server = make_server(args.host, args.port)
     print("=" * 64, flush=True)
     print(" PC client v%s running on %s (%s)" % (state.VERSION, platform.system(), platform.machine()), flush=True)
-    print(" UI: open http://%s:%d/send — log in with your license key, then chat." % (args.host, args.port), flush=True)
+    print(" UI: http://%s:%d/send — log in with your license key, then chat." % (args.host, args.port), flush=True)
     print(" URL:   http://%s:%d" % (args.host, args.port), flush=True)
-    print(" If Connect fails in Chrome, open http://%s:%d/console instead -" % (args.host, args.port), flush=True)
-    print(" it embeds the controller and relays bridge calls (Local Network Access fix).", flush=True)
     if args.host not in ("127.0.0.1", "localhost", "::1"):
         print(" WARNING: bound to a non-localhost address — anyone who can reach", flush=True)
         print(" this port AND knows the token can control this desktop. Don't.", flush=True)
@@ -91,72 +90,80 @@ def main():
     print(" Press Ctrl+C to stop.", flush=True)
     print("=" * 64, flush=True)
 
+    def _serve_forever():
+        try:
+            server.serve_forever()
+        except Exception:
+            pass
+
     def _mqtt_thread():
         try:
             run_mqtt_relay(args)
         except Exception as e:
             print("MQTT relay failed: %s" % e, flush=True)
 
-    def _serve_forever():
-        try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            pass
-
-    if relay_enabled and cloud_enabled:
-        threading.Thread(target=_serve_forever, daemon=True).start()
-        threading.Thread(target=_mqtt_thread, daemon=True).start()
+    def _cloud_thread():
         try:
             run_cloud_relay(args)
         except BridgeError as e:
             print("Cloud relay failed: %s" % e, flush=True)
             print("(Desktop MQTT relay + HTTP bridge still running on %d; press Ctrl+C to stop.)" % args.port, flush=True)
-            try:
-                while True:
-                    time.sleep(1)
-            except KeyboardInterrupt:
-                pass
-            server.shutdown()
         except KeyboardInterrupt:
-            print("\nClient stopped.", flush=True)
-            server.shutdown()
-        return
-    if cloud_enabled:
-        threading.Thread(target=_serve_forever, daemon=True).start()
-        try:
-            run_cloud_relay(args)
-        except BridgeError as e:
-            print("Cloud relay failed: %s" % e, flush=True)
-            print("(HTTP bridge still running on %d; press Ctrl+C to stop.)" % args.port, flush=True)
-            try:
-                while True:
-                    time.sleep(1)
-            except KeyboardInterrupt:
-                pass
-            server.shutdown()
-        except KeyboardInterrupt:
-            print("\nClient stopped.", flush=True)
-            server.shutdown()
-        return
+            pass
+
+    # Start HTTP server in a background thread.
+    threading.Thread(target=_serve_forever, daemon=True).start()
+
+    # Start relays in background threads.
     if relay_enabled:
-        threading.Thread(target=_serve_forever, daemon=True).start()
+        threading.Thread(target=_mqtt_thread, daemon=True).start()
+    if cloud_enabled:
+        threading.Thread(target=_cloud_thread, daemon=True).start()
+
+    # Wait briefly for the server to be ready.
+    for _ in range(20):
         try:
-            run_mqtt_relay(args)
-        except BridgeError as e:
-            print("MQTT relay failed: %s" % e, flush=True)
-            print("(HTTP bridge still running on %d; press Ctrl+C to stop.)" % args.port, flush=True)
-            try:
-                while True:
-                    time.sleep(1)
-            except KeyboardInterrupt:
-                pass
-            server.shutdown()
+            import urllib.request
+            urllib.request.urlopen("http://%s:%d/health" % (args.host, args.port), timeout=1)
+            break
+        except Exception:
+            time.sleep(0.25)
+
+    url = "http://%s:%d/send" % (args.host, args.port)
+
+    if args.no_window:
+        print("Running in browser mode. Open %s in your browser." % url, flush=True)
+        try:
+            while True:
+                time.sleep(1)
         except KeyboardInterrupt:
             print("\nClient stopped.", flush=True)
             server.shutdown()
         return
+
+    # Open a native desktop window (like an exe) instead of relying on a browser.
     try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print("\nClient stopped.", flush=True)
+        import webview
+    except Exception as e:
+        print("pywebview not available (%s); falling back to browser mode." % e, flush=True)
+        print("Open %s in your browser." % url, flush=True)
+        try:
+            while True:
+                time.sleep(1)
+        except KeyboardInterrupt:
+            print("\nClient stopped.", flush=True)
+            server.shutdown()
+        return
+
+    window = webview.create_window("Screen Share AI Agent", url, width=1100, height=760, resizable=True)
+    webview.start()
+    # Window closed.
+    try:
         server.shutdown()
+    except Exception:
+        pass
+    print("Client stopped.", flush=True)
+
+
+if __name__ == "__main__":
+    main()

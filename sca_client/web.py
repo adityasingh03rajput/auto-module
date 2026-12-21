@@ -740,7 +740,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, result)
             except BridgeError as e:
                 return self._send(500, {"ok": False, "error": str(e)})
-        if path in ("/screenshot", "/click", "/move", "/type", "/key", "/scroll", "/status", "/uia"):
+        if path in ("/screenshot", "/click", "/move", "/type", "/key", "/scroll", "/status", "/uia", "/llm"):
             if not self._authed():
                 return self._send(401, {"ok": False, "error": "missing or bad bridge token"})
             try:

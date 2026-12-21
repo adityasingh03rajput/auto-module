@@ -703,14 +703,22 @@ def do_open(body):
     target = url or target
     if not target:
         raise BridgeError("open needs url, app or path")
-    if IS_WIN:
-        os.startfile(target)
-    elif IS_MAC:
-        run(["open", target])
-    elif IS_LIN:
-        run(["xdg-open", target])
-    else:
-        raise BridgeError("unsupported platform")
+    is_url = "://" in target or target.startswith("mailto:")
+    if not is_url and not os.path.exists(target):
+        raise BridgeError("file not found: %s" % target)
+    try:
+        if IS_WIN:
+            os.startfile(target)
+        elif IS_MAC:
+            run(["open", target])
+        elif IS_LIN:
+            run(["xdg-open", target])
+        else:
+            raise BridgeError("unsupported platform")
+    except FileNotFoundError:
+        raise BridgeError("file not found: %s" % target)
+    except Exception as e:
+        raise BridgeError("could not open %s: %s" % (target, e))
     return {"ok": True, "opened": target}
 
 
