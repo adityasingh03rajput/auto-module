@@ -1,0 +1,8 @@
+$meta
+  title = Screen Share AI Agent
+  shortTitle = Screen AI Agent
+  description = Chat with Chloe, your warm companion assistant — just talk or type, no screen needed. Optionally share your screen and she can look along, read text, spot errors, and guide you step-by-step.
+  tags = ai, chat, companion, screen share, vision, agent, assistant, screenshot
+
+generateText = {import:ai-text-plugin}
+createServerSocket = {import:server-plugin}

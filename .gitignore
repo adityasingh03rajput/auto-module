@@ -1,0 +1,23 @@
+# secrets and local state
+.env
+.env.*
+groq-key.txt
+screen-share-state.json
+ep.b64
+ep.ps1
+.cloud-attachments/
+.freebuff/
+
+# build output and logs
+build/
+build_tmp/
+dist/
+__pycache__/
+*.pyc
+*.log
+*.txt
+!build-log.txt
+*.zip
+
+# local tools
+*.spec

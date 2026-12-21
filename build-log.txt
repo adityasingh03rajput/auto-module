@@ -1,0 +1,30 @@
+214 INFO: PyInstaller: 6.22.3, contrib hooks: 2026.11
+214 INFO: Python: 3.14.6
+244 INFO: Platform: Windows-11-10.0.26300-SP0
+245 INFO: Python environment: C:\Users\Victus\AppData\Local\Programs\Python\Python314
+251 INFO: Module search paths (PYTHONPATH):
+['D:\\screen share',
+ 'C:\\Users\\Victus\\AppData\\Local\\Programs\\Python\\Python314\\python314.zip',
+ 'C:\\Users\\Victus\\AppData\\Local\\Programs\\Python\\Python314\\DLLs',
+ 'C:\\Users\\Victus\\AppData\\Local\\Programs\\Python\\Python314\\Lib',
+ 'C:\\Users\\Victus\\AppData\\Local\\Programs\\Python\\Python314',
+ 'C:\\Users\\Victus\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages',
+ 'C:\\Users\\Victus\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\win32',
+ 'C:\\Users\\Victus\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\win32\\lib',
+ 'C:\\Users\\Victus\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\pythonwin',
+ 'D:\\screen share']
+1174 INFO: checking Analysis
+1200 INFO: checking PYZ
+1217 INFO: checking PKG
+1227 INFO: Bootloader C:\Users\Victus\AppData\Local\Programs\Python\Python314\Lib\site-packages\PyInstaller\bootloader\Windows-64bit-intel\run.exe
+1227 INFO: checking EXE
+1228 INFO: Building because toc changed
+1228 INFO: Building EXE from EXE-00.toc
+1229 INFO: Copying bootloader EXE to D:\screen share\dist\ScreenShareClient.exe
+1298 INFO: Copying icon to EXE
+1338 INFO: Copying 0 resources to EXE
+1339 INFO: Embedding manifest in EXE
+1392 INFO: Appending PKG archive to EXE
+1443 INFO: Fixing EXE headers
+1704 INFO: Building EXE from EXE-00.toc completed successfully.
+1706 INFO: Build complete! The results are available in: D:\screen share\dist
