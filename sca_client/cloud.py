@@ -23,6 +23,7 @@ from .crypto import (cloud_derive_code, cloud_make, cloud_verify,
 from .mqtt import RelayMqtt
 from . import persist
 from .desktop import dispatch_call
+from . import telemetry
 
 BROKERS = {
     "emqx": ("broker.emqx.io", 8883),
@@ -525,6 +526,7 @@ def _groq_lane_try(instruction, cancel_id=""):
         return None
     done_labels, say, started = [], "", time.time()
     for rnd in range(1, 5):
+        telemetry.iteration("groq", rnd, "round start")
         if cancel_id and cancel_id in state.CANCELLED:
             raise BridgeError("cancelled by user")
         if time.time() - started > 45:
@@ -559,11 +561,13 @@ def _groq_lane_try(instruction, cancel_id=""):
                 break
         if bool(obj.get("done")) or not acts:
             log("groq lane finished in round %d: %s" % (rnd, "; ".join(done_labels)))
+            telemetry.completion("groq", "done", "; ".join(done_labels))
             return {"ok": True, "text": (say or "Done.") +
                     "\n(done locally with Groq — no Perchance hop)", "fastlane": True, "local": True}
         time.sleep(0.35)
     if done_labels:
         msg = (say + " " if say else "") + "Done so far: " + "; ".join(done_labels) + "."
+        telemetry.completion("groq", "partial", "; ".join(done_labels))
         return {"ok": True, "text": msg + "\n(local Groq lane stopped early — ask again to continue)",
                 "fastlane": True, "local": True}
     return None
@@ -576,23 +580,51 @@ def cloud_ask(instruction, start_with="", stop_sequences=None, mode="ticket", ti
     controller to abandon the task."""
     if not state.CLOUD_MQ:
         raise BridgeError("cloud session is not connected (pair with a license first)")
+    task_id = "c" + __import__("secrets").token_hex(6)
     if (mode or "ticket") == "agent" and not frame_id and not start_with:
+        telemetry.task_init(task_id, instruction, "fast")
         try:
             fl = _fastlane_try(instruction)
         except Exception as e:
             log("fast lane error: %s" % e)
             fl = None
-        if fl is None:
+        if fl is not None:
+            telemetry.completion(task_id, "fastlane_ok", str(fl.get("text", ""))[:120])
+            return fl
+        if _groq_key():
+            telemetry.task_init(task_id, instruction, "groq")
             try:
                 fl = _groq_lane_try(instruction, cancel_id)
             except BridgeError as e:
                 if "cancelled" in str(e):
                     raise
                 log("groq lane declined: %s" % e)
+                fl = None
             except Exception as e:
                 log("groq lane error: %s" % e)
-        if fl is not None:
-            return fl
+                fl = None
+            if fl is not None:
+                telemetry.completion(task_id, "groq_ok", str(fl.get("text", ""))[:120])
+                return fl
+        # Paid provider lane (OpenAI/Anthropic/Gemini/NVIDIA) via ported createLLM
+        try:
+            from . import llm as _llm
+            settings = _llm.load_settings()
+            llm_obj = _llm.create_llm(settings)
+            if llm_obj.get("ready"):
+                telemetry.task_init(task_id, instruction, "paid:" + str(llm_obj.get("provider")))
+                telemetry.iteration(task_id, 1, "calling paid provider")
+                prov, model, text = _llm.llm_complete(
+                    system="You are Chloe, a helpful desktop assistant. Reply concisely.",
+                    turns=[{"role": "user", "text": instruction}],
+                    settings=settings)
+                telemetry.completion(task_id, "paid_ok", str(text)[:120])
+                return {"ok": True, "text": text, "fastlane": True, "local": True,
+                        "provider": prov, "model": model}
+        except Exception as e:
+            log("paid llm lane declined: %s" % e)
+            telemetry.completion(task_id, "paid_failed", str(e)[:120])
+        telemetry.completion(task_id, "fallthrough", "controller vision agent")
     msg_id = "c" + secrets.token_hex(8)
     entry = {"event": threading.Event(), "result": None, "chunks": [], "on_chunk": on_chunk}
     with state.CLOUD_PENDING_LOCK:
