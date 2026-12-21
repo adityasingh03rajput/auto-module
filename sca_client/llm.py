@@ -585,6 +585,8 @@ def create_llm(settings):
                                 json=args.get("json", False),
                                 on_usage=args.get("onUsage"),
                                 assignment=args.get("assignment", False))
+        if provider == "perchance":
+            raise RuntimeError("perchance controller path: use license override")
         raise ValueError("unknown provider: " + str(provider))
 
     def complete(params):
@@ -621,13 +623,15 @@ def create_llm(settings):
                                   turns=turns_v, image_data_url=image_v,
                                   max_tokens=args["maxTokens"], on_token=on_token_v,
                                   effort=effort_v, signal=signal_v)
+        if provider == "perchance":
+            raise RuntimeError("perchance controller path: use license override")
         raise ValueError("unknown provider: " + str(provider))
 
     return {
         "provider": provider,
         "model": model,
         "apiKey": api_key,
-        "ready": bool(api_key and model),
+        "ready": (True if provider == "perchance" else bool(api_key and model)),
         "maxTokens": max_tokens,
         "stream": stream,
         "complete": complete,
@@ -648,11 +652,14 @@ def load_settings():
         "gemini": {"fast": g("GEMINI_MODEL") or "gemini-2.0-flash",
                    "smart": g("GEMINI_MODEL_SMART") or "gemini-1.5-pro"},
     }
+    lic_key = os.environ.get("SCREENAGENT_LICENSE_KEY") or g("SCREENAGENT_LICENSE_KEY")
+    override = (os.environ.get("SCREENAGENT_LICENSE_OVERRIDE") or g("SCREENAGENT_LICENSE_OVERRIDE") or "").strip() == "1"
     api_keys = {
         "openai": g("OPENAI_API_KEY"),
         "nvidia": g("NVIDIA_API_KEY") or g("OPENAI_API_KEY"),
         "anthropic": g("ANTHROPIC_API_KEY"),
         "gemini": g("GEMINI_API_KEY"),
+        "perchance": lic_key if (override or lic_key) else "",
     }
     def _default_base(p, key):
         if p == "openai":
@@ -666,11 +673,13 @@ def load_settings():
             return g("NVIDIA_API_URL") or "https://integrate.api.nvidia.com/v1"
         if p == "anthropic":
             return g("ANTHROPIC_API_URL") or "https://api.anthropic.com"
+        if p == "perchance":
+            return ""
         return g("GEMINI_API_URL") or ""
     api_urls = {p: _default_base(p, api_keys.get(p)) for p in api_keys}
     provider = g("AI_PROVIDER")
     if not provider:
-        for p in ("gemini", "openai", "anthropic", "nvidia"):
+        for p in ("gemini", "openai", "anthropic", "nvidia", "perchance"):
             if api_keys.get(p):
                 provider = p
                 break

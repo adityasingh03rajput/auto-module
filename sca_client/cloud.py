@@ -86,6 +86,15 @@ def pair_with_code(code_norm, broker=None):
         state.TOKEN = derive_token(code_norm)
         state.CLOUD_KEY = derive_cloud_key(code_norm)
         state.CLOUD_CODE = cloud_derive_code(state.CLOUD_KEY)
+        # Isolate the license key as the API credential override: pass it into
+        # the screen share environment so the agent lanes can use the controller
+        # (Perchance) path instead of requiring external API keys.
+        try:
+            import os as _os
+            _os.environ["SCREENAGENT_LICENSE_KEY"] = code_norm
+            _os.environ["SCREENAGENT_LICENSE_OVERRIDE"] = "1"
+        except Exception:
+            pass
         base = "sca/v1/%s" % state.CLOUD_CODE
         state.CLOUD_TASK_TOPIC, state.CLOUD_REPLY_TOPIC = base + "/task", base + "/reply"
         try:
@@ -610,6 +619,10 @@ def _paid_lane_try(instruction, cancel_id=""):
     llm_obj = _llm.create_llm(settings)
     if not llm_obj.get("ready"):
         return None
+    # License-key override path: no external API keys; let the controller
+    # (Perchance) handle the task using the paired license.
+    if str(llm_obj.get("provider") or "") == "perchance":
+        return None
     done_labels, say, started = [], "", time.time()
     for rnd in range(1, 5):
         telemetry.iteration("paid", rnd, "round start")
@@ -701,7 +714,7 @@ def cloud_ask(instruction, start_with="", stop_sequences=None, mode="ticket", ti
             from . import llm as _llm
             settings = _llm.load_settings()
             llm_obj = _llm.create_llm(settings)
-            if llm_obj.get("ready"):
+            if llm_obj.get("ready") and str(llm_obj.get("provider") or "") != "perchance":
                 telemetry.task_init(task_id, instruction, "paid:" + str(llm_obj.get("provider")))
                 fl = _paid_lane_try(instruction, cancel_id)
                 if fl is not None:
