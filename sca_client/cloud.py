@@ -573,6 +573,94 @@ def _groq_lane_try(instruction, cancel_id=""):
     return None
 
 
+def _paid_chat(messages, timeout=60):
+    """Chat via the ported paid-provider LLM (OpenAI/Anthropic/Gemini/NVIDIA).
+    Returns the assistant text."""
+    from . import llm as _llm
+    settings = _llm.load_settings()
+    llm_obj = _llm.create_llm(settings)
+    if not llm_obj.get("ready"):
+        raise BridgeError("no paid provider configured (set API keys in .env)")
+    system = ""
+    turns = []
+    for m in (messages or []):
+        if m.get("role") == "system":
+            system = m.get("content", "")
+        else:
+            turns.append({"role": m.get("role", "user"), "text": m.get("content", "")})
+    if not turns:
+        turns = [{"role": "user", "text": ""}]
+    prov, model, text = _llm.llm_complete(system=system, turns=turns,
+                                         settings=settings, max_tokens=1400)
+    return text or ""
+
+
+def _paid_lane_try(instruction, cancel_id=""):
+    """Paid-provider text agent loop (UI Automation text + paid LLM).
+    Mirrors _groq_lane_try so the paid path performs desktop actions instead
+    of returning plain text. Returns a result dict or None."""
+    text = str(instruction or "").strip()
+    if not text or len(text) > 600:
+        return None
+    low = text.lower()
+    if any(w in low for w in _FL_BANNED) or _SKIP_LOCAL.search(low):
+        return None
+    from . import llm as _llm
+    settings = _llm.load_settings()
+    llm_obj = _llm.create_llm(settings)
+    if not llm_obj.get("ready"):
+        return None
+    done_labels, say, started = [], "", time.time()
+    for rnd in range(1, 5):
+        telemetry.iteration("paid", rnd, "round start")
+        if cancel_id and cancel_id in state.CANCELLED:
+            raise BridgeError("cancelled by user")
+        if time.time() - started > 60:
+            break
+        try:
+            uia = dispatch_call("/uia", {"limit": 60})
+        except Exception as e:
+            log("paid lane: uia failed: %s" % e)
+            break
+        if int(uia.get("count") or 0) < 2:
+            break
+        user = ("TASK: %s\n\nDONE SO FAR: %s\n\nSCREEN CONTROLS (round %d of 4):\n%s"
+                % (text, "; ".join(done_labels) or "nothing yet", rnd,
+                   str(uia.get("text") or "")[:3500]))
+        try:
+            raw = _paid_chat([{"role": "system", "content": _GROQ_SYS},
+                              {"role": "user", "content": user}])
+        except Exception as e:
+            log("paid lane: chat failed: %s" % e)
+            break
+        obj = _json_obj(raw)
+        if not isinstance(obj, dict):
+            log("paid lane: bad reply: %s" % (raw or "")[:160])
+            break
+        say = re.sub(r"\s+", " ", str(obj.get("say") or "")).strip()[:400]
+        acts = obj.get("actions") if isinstance(obj.get("actions"), list) else []
+        if bool(obj.get("fallback")) or (not acts and not bool(obj.get("done"))):
+            break
+        if acts:
+            labels, failed = _groq_run_actions(acts)
+            done_labels.extend(labels)
+            if failed:
+                break
+        if bool(obj.get("done")) or not acts:
+            log("paid lane finished in round %d: %s" % (rnd, "; ".join(done_labels)))
+            telemetry.completion("paid", "done", "; ".join(done_labels))
+            return {"ok": True, "text": (say or "Done.") +
+                    "\n(done locally with paid provider — no Perchance hop)",
+                    "fastlane": True, "local": True}
+        time.sleep(0.35)
+    if done_labels:
+        msg = (say + " " if say else "") + "Done so far: " + "; ".join(done_labels) + "."
+        telemetry.completion("paid", "partial", "; ".join(done_labels))
+        return {"ok": True, "text": msg + "\n(paid lane stopped early — ask again to continue)",
+                "fastlane": True, "local": True}
+    return None
+
+
 def cloud_ask(instruction, start_with="", stop_sequences=None, mode="ticket", timeout=300, frame_id="", on_chunk=None, cancel_id=""):
     """Ask the controller (Perchance backend via the page) and wait.
     on_chunk(text) fires from the MQTT reader thread for each streamed chunk.
@@ -606,24 +694,25 @@ def cloud_ask(instruction, start_with="", stop_sequences=None, mode="ticket", ti
             if fl is not None:
                 telemetry.completion(task_id, "groq_ok", str(fl.get("text", ""))[:120])
                 return fl
-        # Paid provider lane (OpenAI/Anthropic/Gemini/NVIDIA) via ported createLLM
+        # Paid provider lane (OpenAI/Anthropic/Gemini/NVIDIA) via ported createLLM.
+        # Mirrors the Groq lane: UI Automation text + action loop, so it acts,
+        # not just replies with text.
         try:
             from . import llm as _llm
             settings = _llm.load_settings()
             llm_obj = _llm.create_llm(settings)
             if llm_obj.get("ready"):
                 telemetry.task_init(task_id, instruction, "paid:" + str(llm_obj.get("provider")))
-                telemetry.iteration(task_id, 1, "calling paid provider")
-                prov, model, text = _llm.llm_complete(
-                    system="You are Chloe, a helpful desktop assistant. Reply concisely.",
-                    turns=[{"role": "user", "text": instruction}],
-                    settings=settings)
-                telemetry.completion(task_id, "paid_ok", str(text)[:120])
-                return {"ok": True, "text": text, "fastlane": True, "local": True,
-                        "provider": prov, "model": model}
+                fl = _paid_lane_try(instruction, cancel_id)
+                if fl is not None:
+                    telemetry.completion(task_id, "paid_ok", str(fl.get("text", ""))[:120])
+                    return fl
+        except BridgeError as e:
+            if "cancelled" in str(e):
+                raise
+            log("paid lane declined: %s" % e)
         except Exception as e:
-            log("paid llm lane declined: %s" % e)
-            telemetry.completion(task_id, "paid_failed", str(e)[:120])
+            log("paid lane error: %s" % e)
         telemetry.completion(task_id, "fallthrough", "controller vision agent")
     msg_id = "c" + secrets.token_hex(8)
     entry = {"event": threading.Event(), "result": None, "chunks": [], "on_chunk": on_chunk}
