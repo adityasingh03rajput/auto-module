@@ -520,6 +520,8 @@ def create_llm(settings):
             return llm
     provider = "anthropic" if env_claude else (settings.get("provider") or "")
     keys = settings.get("apiKeys") or {}
+    urls = settings.get("apiUrls") or {}
+    base_url = urls.get(provider) if isinstance(urls, dict) else None
     api_key = (os.environ.get("ANTHROPIC_API_KEY") if env_claude
                else keys.get(provider))
     tier = "smart" if settings.get("smart") else "fast"
@@ -541,6 +543,8 @@ def create_llm(settings):
         args["apiKey"] = api_key
         args["model"] = model
         args["maxTokens"] = max_tokens
+        if "baseURL" not in args or not args.get("baseURL"):
+            args["baseURL"] = base_url
         # pass through extra keys
         for k in ("system", "turns", "imageDataUrl", "onToken", "signal",
                   "json", "effort", "onUsage", "assignment", "baseURL"):
@@ -605,12 +609,12 @@ def create_llm(settings):
             return stream_openai(api_key=api_key, model=m, system=system_v,
                                 turns=turns_v, image_data_url=image_v,
                                 max_tokens=args["maxTokens"], on_token=on_token_v,
-                                signal=signal_v)
+                                base_url=base_url, signal=signal_v)
         if provider == "nvidia":
             return stream_openai(api_key=api_key, model=m, system=system_v,
                                 turns=turns_v, image_data_url=image_v,
                                 max_tokens=args["maxTokens"], on_token=on_token_v,
-                                base_url="https://integrate.api.nvidia.com/v1",
+                                base_url=base_url or "https://integrate.api.nvidia.com/v1",
                                 signal=signal_v)
         if provider == "anthropic":
             return stream_anthropic(api_key=api_key, model=m, system=system_v,
@@ -650,6 +654,20 @@ def load_settings():
         "anthropic": g("ANTHROPIC_API_KEY"),
         "gemini": g("GEMINI_API_KEY"),
     }
+    def _default_base(p, key):
+        if p == "openai":
+            u = g("OPENAI_API_URL")
+            if u:
+                return u
+            if str(key or "").startswith("sk-or-"):
+                return "https://openrouter.ai/api/v1"
+            return "https://api.openai.com/v1"
+        if p == "nvidia":
+            return g("NVIDIA_API_URL") or "https://integrate.api.nvidia.com/v1"
+        if p == "anthropic":
+            return g("ANTHROPIC_API_URL") or "https://api.anthropic.com"
+        return g("GEMINI_API_URL") or ""
+    api_urls = {p: _default_base(p, api_keys.get(p)) for p in api_keys}
     provider = g("AI_PROVIDER")
     if not provider:
         for p in ("gemini", "openai", "anthropic", "nvidia"):
@@ -658,8 +676,8 @@ def load_settings():
                 break
     if not provider:
         provider = "gemini"
-    return {"provider": provider, "apiKeys": api_keys, "models": models,
-            "smart": False}
+    return {"provider": provider, "apiKeys": api_keys, "apiUrls": api_urls,
+            "models": models, "smart": False}
 
 
 def llm_complete(system, turns=None, image_data_url=None, settings=None,
